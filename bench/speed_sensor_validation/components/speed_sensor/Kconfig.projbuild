@@ -1,0 +1,41 @@
+menu "Speed sensor validation bench"
+    config SPEED_SENSOR_GPIO
+        int "Pulse input GPIO"
+        range 0 39
+        default 27
+        help
+            Use an unassigned GPIO and a digitally conditioned signal.
+            GPIO27 is a software default; verify your board wiring.
+
+    config SPEED_SENSOR_FALLING_EDGE
+        bool "Capture falling edges instead of rising edges"
+        default n
+        help
+            The default is to capture rising edges.
+
+    config SPEED_SENSOR_STOP_TIMEOUT_MS
+        int "No-pulse timeout (milliseconds)"
+        range 1 2147483647
+        default 1000
+
+    config SPEED_SENSOR_MIN_PULSE_INTERVAL_US
+        int "Reject intervals shorter than this (microseconds; 0 disables)"
+        range 0 2147483647
+        default 0
+        help
+            Keep below the shortest legitimate interval at the highest speed.
+            This timing filter does not replace electrical signal conditioning.
+
+    config SPEED_SENSOR_PULSES_PER_REVOLUTION
+        int "Selected-edge pulses per revolution"
+        range 1 1000000
+        default 69
+        help
+            69 is an initial hypothesis for one selected edge per gear tooth.
+            Verify the physical pulse-to-revolution relationship on the bench.
+
+    config SPEED_SENSOR_SAMPLE_INTERVAL_MS
+        int "Logging sample interval (milliseconds)"
+        range 10 10000
+        default 200
+endmenu
