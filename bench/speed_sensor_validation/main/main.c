@@ -6,18 +6,22 @@
 #include "driver/sdspi_host.h"
 #include "esp_err.h"
 #include "esp_log.h"
+#include "esp_random.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
 #include "sdmmc_cmd.h"
 
+#include <errno.h>
 #include <inttypes.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
 
-#define SPEED_LOG_PATH CONFIG_MOUNT_POINT "/speed_sensor_validation.csv"
+#define RUN_LOG_PATH_SIZE 128
 #define SAMPLE_QUEUE_LENGTH 32
 #define STORAGE_RETRY_US INT64_C(2000000)
 #define LOGGER_TASK_STACK_SIZE 4096
@@ -28,6 +32,9 @@
 static const char *TAG = "speed_validation";
 static const char *SPEED_LOG_HEADER =
     "pulse_count,period_us,frequency_hz,rpm,time_since_last_pulse_ms,state\n";
+static const char *STATUS_LOG_HEADER =
+    "event,uptime_ms,queue_drops_total,lost_rows_total,"
+    "logger_failures_total,tail_repairs_total\n";
 
 typedef struct {
   uint64_t pulse_count;
@@ -43,12 +50,23 @@ typedef struct {
 
 static QueueHandle_t s_sample_queue;
 static speed_sensor_handle_t s_speed_sensor;
+static char s_speed_log_path[RUN_LOG_PATH_SIZE];
+static char s_status_log_path[RUN_LOG_PATH_SIZE];
+static bool s_run_paths_selected;
 static esp_err_t s_sensor_init_error = ESP_FAIL;
 static uint32_t s_queue_drops_total;
-static uint32_t s_storage_lost_records_total;
-static uint32_t s_storage_failures_total;
+static uint32_t s_lost_records_total;
+static uint32_t s_logger_failures_total;
 static uint32_t s_tail_repairs_total;
 static int64_t s_sensor_started_us;
+
+static TickType_t sample_interval_ticks(void) {
+  uint64_t interval_ms = CONFIG_SPEED_SENSOR_SAMPLE_INTERVAL_MS;
+  uint64_t tick_rate_hz = configTICK_RATE_HZ;
+  uint64_t ticks = (interval_ms * tick_rate_hz + 999) / 1000;
+  if (ticks == 0) ticks = 1;
+  return (TickType_t)ticks;
+}
 
 static uint32_t counter_get(const uint32_t *counter) {
   return __atomic_load_n(counter, __ATOMIC_RELAXED);
@@ -56,6 +74,53 @@ static uint32_t counter_get(const uint32_t *counter) {
 
 static void counter_add(uint32_t *counter) {
   __atomic_fetch_add(counter, 1, __ATOMIC_RELAXED);
+}
+
+static esp_err_t path_is_available(const char *path, bool *available) {
+  struct stat info;
+  if (stat(path, &info) == 0) {
+    *available = false;
+    return ESP_OK;
+  }
+  if (errno == ENOENT) {
+    *available = true;
+    return ESP_OK;
+  }
+  return ESP_FAIL;
+}
+
+static esp_err_t select_run_paths(void) {
+  const char *mount_point = CONFIG_MOUNT_POINT;
+  size_t mount_length = strlen(mount_point);
+  const char *separator =
+      mount_length > 0 && mount_point[mount_length - 1] == '/' ? "" : "/";
+
+  for (unsigned int attempt = 0; attempt < 16; ++attempt) {
+    uint32_t run_id = esp_random();
+    int data_length = snprintf(s_speed_log_path, sizeof(s_speed_log_path),
+                               "%s%s%08" PRIX32 ".CSV", mount_point,
+                               separator, run_id);
+    int status_length = snprintf(s_status_log_path, sizeof(s_status_log_path),
+                                 "%s%s%08" PRIX32 ".LOG", mount_point,
+                                 separator, run_id);
+    if (data_length < 0 || (size_t)data_length >= sizeof(s_speed_log_path) ||
+        status_length < 0 || (size_t)status_length >= sizeof(s_status_log_path)) {
+      return ESP_ERR_INVALID_SIZE;
+    }
+
+    bool data_available = false;
+    bool status_available = false;
+    esp_err_t err = path_is_available(s_speed_log_path, &data_available);
+    if (err != ESP_OK) return err;
+    err = path_is_available(s_status_log_path, &status_available);
+    if (err != ESP_OK) return err;
+    if (data_available && status_available) {
+      s_run_paths_selected = true;
+      return ESP_OK;
+    }
+  }
+
+  return ESP_ERR_INVALID_STATE;
 }
 
 static const char *state_name(speed_measurement_state_t state) {
@@ -72,6 +137,20 @@ static const char *state_name(speed_measurement_state_t state) {
     default:
       return "ERRO";
   }
+}
+
+static bool append_status_event(const char *event) {
+  char line[160];
+  int written = snprintf(
+      line, sizeof(line), "%s,%" PRId64 ",%" PRIu32 ",%" PRIu32 ",%" PRIu32
+                         ",%" PRIu32 "\n",
+      event, esp_timer_get_time() / 1000,
+      counter_get(&s_queue_drops_total),
+      counter_get(&s_lost_records_total),
+      counter_get(&s_logger_failures_total),
+      counter_get(&s_tail_repairs_total));
+  return written >= 0 && (size_t)written < sizeof(line) &&
+         datalogger_append_to_file(s_status_log_path, line) == ESP_OK;
 }
 
 static bool gpio_conflicts_with_sd(gpio_num_t sensor_gpio) {
@@ -112,7 +191,7 @@ static void sample_task(void *arg) {
 
   while (true) {
     vTaskDelayUntil(&last_wake,
-                    pdMS_TO_TICKS(CONFIG_SPEED_SENSOR_SAMPLE_INTERVAL_MS));
+                    sample_interval_ticks());
     speed_log_record_t record = {.state = SPEED_MEASUREMENT_ERRO};
 
     if (s_sensor_init_error == ESP_OK) {
@@ -182,6 +261,7 @@ static void logger_task(void *arg) {
   sdmmc_host_t host = SDSPI_HOST_DEFAULT();
   bool mounted = false;
   int64_t retry_after_us = 0;
+  uint32_t reported_queue_drops = 0;
   speed_log_record_t record;
   char line[192];
 
@@ -189,28 +269,39 @@ static void logger_task(void *arg) {
     int64_t now_us = esp_timer_get_time();
     if (!mounted && now_us >= retry_after_us) {
       esp_err_t err = datalogger_init(&card, &host, CONFIG_MOUNT_POINT);
-      bool trimmed_tail = false;
+      bool data_tail_trimmed = false;
+      bool status_tail_trimmed = false;
+      if (err == ESP_OK && !s_run_paths_selected)
+        err = select_run_paths();
       if (err == ESP_OK)
-        err = datalogger_prepare_file(SPEED_LOG_PATH, SPEED_LOG_HEADER,
-                                      &trimmed_tail);
+        err = datalogger_prepare_file(s_speed_log_path, SPEED_LOG_HEADER,
+                                      &data_tail_trimmed);
+      if (err == ESP_OK)
+        err = datalogger_prepare_file(s_status_log_path, STATUS_LOG_HEADER,
+                                      &status_tail_trimmed);
+      if (err == ESP_OK) {
+        if (data_tail_trimmed) counter_add(&s_tail_repairs_total);
+        if (status_tail_trimmed) counter_add(&s_tail_repairs_total);
+        reported_queue_drops = counter_get(&s_queue_drops_total);
+        if (!append_status_event("MOUNTED")) err = ESP_FAIL;
+      }
       if (err == ESP_OK) {
         mounted = true;
-        if (trimmed_tail) counter_add(&s_tail_repairs_total);
         uint32_t queue_drops = counter_get(&s_queue_drops_total);
-        uint32_t storage_lost = counter_get(&s_storage_lost_records_total);
-        uint32_t storage_failures = counter_get(&s_storage_failures_total);
+        uint32_t lost_rows = counter_get(&s_lost_records_total);
+        uint32_t logger_failures = counter_get(&s_logger_failures_total);
         uint32_t tail_repairs = counter_get(&s_tail_repairs_total);
-        if (queue_drops || storage_lost || storage_failures || tail_repairs) {
+        ESP_LOGI(TAG, "SD ready; run files: %s and %s", s_speed_log_path,
+                 s_status_log_path);
+        if (queue_drops || lost_rows || logger_failures || tail_repairs) {
           ESP_LOGW(TAG,
                    "SD ready; logger totals: queue drops=%" PRIu32
-                   ", storage-lost rows=%" PRIu32 ", failures=%" PRIu32
+                   ", lost rows=%" PRIu32 ", failures=%" PRIu32
                    ", repaired tails=%" PRIu32,
-                   queue_drops, storage_lost, storage_failures, tail_repairs);
-        } else {
-          ESP_LOGI(TAG, "SD ready; writing %s", SPEED_LOG_PATH);
+                   queue_drops, lost_rows, logger_failures, tail_repairs);
         }
       } else {
-        counter_add(&s_storage_failures_total);
+        counter_add(&s_logger_failures_total);
         ESP_LOGE(TAG, "SD logger unavailable: %s", esp_err_to_name(err));
         if (card) datalogger_deinit(&card, &host, CONFIG_MOUNT_POINT);
         retry_after_us = now_us + STORAGE_RETRY_US;
@@ -220,24 +311,43 @@ static void logger_task(void *arg) {
     if (xQueueReceive(s_sample_queue, &record, pdMS_TO_TICKS(100)) != pdTRUE)
       continue;
     if (!mounted) {
-      counter_add(&s_storage_lost_records_total);
+      counter_add(&s_lost_records_total);
       continue;
     }
     if (!format_record(&record, line, sizeof(line))) {
-      counter_add(&s_storage_failures_total);
-      counter_add(&s_storage_lost_records_total);
+      counter_add(&s_logger_failures_total);
+      counter_add(&s_lost_records_total);
       ESP_LOGE(TAG, "Could not format a speed record");
+      if (!append_status_event("FORMAT_ERROR")) {
+        counter_add(&s_logger_failures_total);
+        mounted = false;
+        if (card) datalogger_deinit(&card, &host, CONFIG_MOUNT_POINT);
+        retry_after_us = esp_timer_get_time() + STORAGE_RETRY_US;
+      }
       continue;
     }
 
-    esp_err_t err = datalogger_append_to_file(SPEED_LOG_PATH, line);
+    esp_err_t err = datalogger_append_to_file(s_speed_log_path, line);
     if (err != ESP_OK) {
-      counter_add(&s_storage_failures_total);
-      counter_add(&s_storage_lost_records_total);
+      counter_add(&s_logger_failures_total);
+      counter_add(&s_lost_records_total);
       ESP_LOGE(TAG, "SD write failed; retrying mount in 2 seconds");
       mounted = false;
       if (card) datalogger_deinit(&card, &host, CONFIG_MOUNT_POINT);
       retry_after_us = esp_timer_get_time() + STORAGE_RETRY_US;
+      continue;
+    }
+
+    uint32_t queue_drops = counter_get(&s_queue_drops_total);
+    if (queue_drops != reported_queue_drops) {
+      if (append_status_event("QUEUE_DROPS")) {
+        reported_queue_drops = queue_drops;
+      } else {
+        counter_add(&s_logger_failures_total);
+        mounted = false;
+        if (card) datalogger_deinit(&card, &host, CONFIG_MOUNT_POINT);
+        retry_after_us = esp_timer_get_time() + STORAGE_RETRY_US;
+      }
     }
   }
 }

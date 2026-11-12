@@ -62,8 +62,14 @@ no SD ocorre em outra tarefa e não bloqueia a captura por interrupção.
 
 ## O que é gravado
 
-O arquivo é `/sdcard/speed_sensor_validation.csv`. Ele contém somente os campos
-essenciais que seriam apresentados na saída serial:
+Cada inicialização cria um par de arquivos com um identificador aleatório de
+oito caracteres hexadecimais, conferido no cartão para evitar reutilizar um nome
+existente. No ponto de montagem padrão, os nomes têm o formato
+`/sdcard/XXXXXXXX.CSV` e `/sdcard/XXXXXXXX.LOG`. Isso mantém cada ensaio separado
+mesmo quando configurações ou execuções mudam.
+
+O CSV contém somente os campos essenciais que seriam apresentados na saída
+serial:
 
 ```text
 pulse_count,period_us,frequency_hz,rpm,time_since_last_pulse_ms,state
@@ -86,6 +92,14 @@ pulse_count,period_us,frequency_hz,rpm,time_since_last_pulse_ms,state
 70,8696,114.995400,99.996000,8.000,MEDINDO
 70,,,0.000000,1000.000,TIMEOUT
 ```
+
+O arquivo `.LOG` separado registra eventos de montagem, perdas na fila e erros,
+com tempo de atividade e os totais `queue_drops_total`, `lost_rows_total`,
+`logger_failures_total` e `tail_repairs_total`. Uma falha de formatação também
+gera `FORMAT_ERROR`. A separação mantém o CSV de medições com seis colunas e
+torna visível a perda de amostras mesmo quando o cartão permanece montado.
+Durante uma indisponibilidade do cartão, os totais são escritos no próximo
+evento de montagem bem-sucedida.
 
 O firmware não imprime as amostras no monitor serial. Mensagens de erro ou
 estado de montagem do ESP-IDF ainda podem aparecer no console; os dados de
@@ -142,10 +156,16 @@ preserva o conteúdo do cartão.
 
 O escritor consome uma fila de 32 registros. Se o SD falhar, a aquisição segue
 e o escritor tenta remontar a cada 2 s; amostras que não puderem ser mantidas na
-fila ou gravadas durante a indisponibilidade podem ser perdidas. As mensagens de
-erro do logger aparecem no console. Cada registro gravado passa por sincronização
-ao cartão; isso melhora a persistência por linha, mas não torna FAT imune a
-remoção do cartão ou corte de alimentação durante gravações.
+fila ou gravadas durante a indisponibilidade podem ser perdidas. Esses totais
+ficam no arquivo de diagnóstico `.LOG` e mensagens de erro também aparecem no
+console. Cada registro gravado passa por sincronização ao cartão; isso melhora a
+persistência por linha, mas não torna FAT imune a remoção do cartão ou corte de
+alimentação durante gravações.
+
+O intervalo configurado é convertido em um número inteiro de ticks do FreeRTOS,
+arredondado para cima. Assim, não vira zero em configurações com baixa frequência
+de tick; o intervalo real tem a resolução de `CONFIG_FREERTOS_HZ` (por exemplo,
+10 ms configurados com 10 Hz resultam em 100 ms).
 
 ## Interface elétrica
 
@@ -281,5 +301,5 @@ idf.py -B /tmp/speed_sensor_validation_build -p /dev/ttyUSB0 flash
 ```
 
 O logger não depende do monitor serial para registrar amostras. Remova o cartão
-com o equipamento desligado e leia `speed_sensor_validation.csv` em outro
-computador. Não remova o cartão durante uma gravação.
+com o equipamento desligado e localize o par de arquivos `.CSV` e `.LOG` criado
+na inicialização mais recente. Não remova o cartão durante uma gravação.
