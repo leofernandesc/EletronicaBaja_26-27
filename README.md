@@ -1,6 +1,6 @@
 # Eletrônica Baja UEA 2026/2027
 
-Firmware ESP32 (ESP-IDF) para aquisição de GPS, pulsos de velocidade e registro em cartão SD. RPM e pressões em `main/main.c` ainda são **mockados**. `speed1` usa o componente `speed_sensor`; `speed2` fica vazio até a integração de outro sensor.
+Firmware ESP32 (ESP-IDF) para aquisição de GPS, pulsos de velocidade e registro em cartão SD. RPM é medido pelo sensor Hall; as pressões em `main/main.c` ainda são **mockadas**. `speed1` usa o componente `speed_sensor`; `speed2` fica vazio até a integração de outro sensor.
 
 ## Compilação
 
@@ -32,7 +32,9 @@ cc -std=c11 -Wall -Wextra -Werror -Icomponents/speed_sensor \
 
 O componente captura pulsos continuamente por interrupções de GPIO. `main/main.c` consulta a leitura atual a cada amostra do carro, sem esperar por pulsos. Cada instância tem GPIO, calibração, borda e temporização próprios. A API e exemplos para adicionar sensores estão em [components/speed_sensor/README.md](components/speed_sensor/README.md).
 
-Em `idf.py menuconfig`, configure **Speed sensor (first instance in main)**. O GPIO padrão é 27, a borda é de subida e o timeout sem pulsos é de 1000 ms. A distância percorrida por pulso vem **sem calibração (0)**: configure o valor em micrômetros depois de definir a montagem. Até lá, os pulsos são capturados e a velocidade fica indisponível.
+Em `idf.py menuconfig`, configure **Speed sensor (first instance in main)**. O GPIO padrão é 27, a borda é de subida e o timeout sem pulsos é de 500 ms e a configuração inicial é de 8 pulsos por volta, conforme o T10 de bancada. A distância percorrida por pulso vem **sem calibração (0)**: configure o valor em micrômetros depois de definir a montagem. Até lá, os pulsos são capturados e a velocidade fica indisponível, mas o RPM é calculado independentemente da distância.
+
+A coluna `rpm` registra a rotação do eixo medido com duas casas decimais, calculada por `60.000.000 / (period_us * pulses_per_revolution)`. Configure o número de bordas por volta do eixo real em menuconfig (0 desabilita RPM). A leitura fica vazia antes de um período válido ou em caso de falha, e vale `0.00` após o timeout. A configuração de 8 pulsos corresponde à roda de oito lacunas testada em bancada e deve corresponder à montagem definitiva.
 
 As colunas `speed1` e `speed2` representam **m/s**. Campo vazio significa leitura indisponível; `0.00` significa ausência de pulsos por pelo menos o timeout, com calibração configurada. A primeira leitura em movimento exige duas bordas, inclusive após uma parada. A ausência de pulsos não distingue parada de sensor desconectado.
 

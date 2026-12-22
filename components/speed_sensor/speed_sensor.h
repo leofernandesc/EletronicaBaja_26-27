@@ -17,12 +17,13 @@ typedef struct {
   uint32_t stop_timeout_ms;
   uint32_t min_pulse_interval_us; // Zero disables interval rejection.
   gpio_int_type_t pulse_edge; // GPIO_INTR_POSEDGE or GPIO_INTR_NEGEDGE.
+  uint32_t pulses_per_revolution; // Zero disables RPM conversion.
 } speed_sensor_config_t;
 
 #define SPEED_SENSOR_CONFIG_DEFAULT()                                          \
   {.gpio = GPIO_NUM_27, .distance_per_pulse_m = 0.0f,                            \
    .stop_timeout_ms = 1000, .min_pulse_interval_us = 0,                          \
-   .pulse_edge = GPIO_INTR_POSEDGE}
+   .pulse_edge = GPIO_INTR_POSEDGE, .pulses_per_revolution = 0}
 
 typedef struct {
   bool available;
@@ -30,6 +31,8 @@ typedef struct {
   uint64_t pulse_count; // Accepted pulses since initialization.
   int64_t last_pulse_us; // Monotonic time; consult pulse_count before using.
   int64_t period_us; // Last measured interval, retained on timeout; 0 if unknown.
+  bool rpm_available; // Independent of linear-speed calibration.
+  double rpm; // Only meaningful when rpm_available is true.
 } speed_sensor_reading_t;
 
 /**

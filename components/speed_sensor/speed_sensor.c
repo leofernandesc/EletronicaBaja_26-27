@@ -147,6 +147,9 @@ esp_err_t speed_sensor_read(speed_sensor_handle_t handle,
   out_reading->available = speed_measurement_read(
       &snapshot, now_us, handle->stop_timeout_us,
       handle->config.distance_per_pulse_m, &out_reading->speed_mps);
+  out_reading->rpm_available = speed_measurement_read_rpm(
+      &snapshot, now_us, handle->stop_timeout_us,
+      handle->config.pulses_per_revolution, &out_reading->rpm);
   return ESP_OK;
 }
 
