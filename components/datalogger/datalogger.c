@@ -2,6 +2,7 @@
 #include "driver/sdspi_host.h"
 #include "esp_err.h"
 #include "esp_log.h"
+#include "esp_task_wdt.h"
 #include "esp_vfs_fat.h"
 #include "sd_protocol_types.h"
 #include <stdio.h>
@@ -96,7 +97,11 @@ esp_err_t datalogger_append_to_file(const char *path, const char *data) {
   bool ok = fputs(data, f) >= 0;
   if (ok) ok = fflush(f) == 0;
   if (ok) ok = fsync(fileno(f)) == 0;
+  // fsync() and fclose() can each wait for the SD driver's write timeout (5 s).
+  // Both are bounded, so each one gets its own watchdog period.
+  esp_task_wdt_reset();
   if (fclose(f) != 0) ok = false;
+  esp_task_wdt_reset();
   if (!ok) {
     ESP_LOGE(TAG, "Falha ao gravar %s", path);
     return ESP_FAIL;
@@ -126,6 +131,8 @@ esp_err_t datalogger_prepare_file(const char *path, const char *header,
       if (fseek(f, keep - 1, SEEK_SET) != 0) goto fail;
       if (fgetc(f) == '\n') break;
       keep--;
+      // Progress through a long damaged tail is not a hang.
+      if (keep % 512 == 0) esp_task_wdt_reset();
     }
     if (ftruncate(fileno(f), keep) != 0) goto fail;
     if (fsync(fileno(f)) != 0) goto fail;

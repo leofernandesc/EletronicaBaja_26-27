@@ -7,9 +7,11 @@
 #include "gps.h"
 #include "nmea_frame.h"
 #include "esp_log.h"
+#include "esp_task_wdt.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "wdt_monitor.h"
 #include <ctype.h>
 #include <math.h>
 #include <stdlib.h>
@@ -612,6 +614,7 @@ static void nmea_parser_task_entry(void *arg) {
   esp_gps_t *esp_gps = (esp_gps_t *)arg;
   uart_event_t event;
   while (1) {
+    wdt_monitor_test_point("nmea_parser");
     if (xQueueReceive(esp_gps->event_queue, &event, pdMS_TO_TICKS(200))) {
       switch (event.type) {
       case UART_DATA:
@@ -647,6 +650,9 @@ static void nmea_parser_task_entry(void *arg) {
     }
     /* Drive the event loop */
     esp_event_loop_run(esp_gps->event_loop_hdl, pdMS_TO_TICKS(50));
+    // Fed even without GPS data: resetting the ESP32 does not fix the antenna,
+    // the cable or the module.
+    esp_task_wdt_reset();
   }
   vTaskDelete(NULL);
 }
@@ -716,6 +722,12 @@ nmea_parser_handle_t nmea_parser_init(const nmea_parser_config_t *config) {
     ESP_LOGE(GPS_TAG, "create NMEA Parser task failed");
     goto err_task_create;
   }
+  // Subscribed here, not by the task, so that deinit can always unsubscribe it.
+  if (esp_task_wdt_add(esp_gps->tsk_hdl) != ESP_OK) {
+    ESP_LOGE(GPS_TAG, "watchdog subscription failed");
+    vTaskDelete(esp_gps->tsk_hdl);
+    goto err_task_create;
+  }
   ESP_LOGI(GPS_TAG, "NMEA Parser init OK");
   return esp_gps;
   /*Error Handling*/
@@ -746,6 +758,8 @@ void nmea_parser_get_stats(nmea_parser_handle_t nmea_hdl,
  */
 esp_err_t nmea_parser_deinit(nmea_parser_handle_t nmea_hdl) {
   esp_gps_t *esp_gps = (esp_gps_t *)nmea_hdl;
+  // A deleted task that remains subscribed would trigger the TWDT forever.
+  esp_task_wdt_delete(esp_gps->tsk_hdl);
   vTaskDelete(esp_gps->tsk_hdl);
   esp_event_loop_delete(esp_gps->event_loop_hdl);
   esp_err_t err = uart_driver_delete(esp_gps->uart_port);

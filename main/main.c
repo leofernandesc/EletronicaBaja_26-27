@@ -4,6 +4,7 @@
 #include "esp_log.h"
 #include "esp_random.h"
 #include "esp_system.h"
+#include "esp_task_wdt.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
@@ -11,9 +12,11 @@
 #include "gps.h"
 #include "speed_sensor.h"
 #include "sdmmc_cmd.h"
+#include "wdt_monitor.h"
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 #define MAX_CHAR_SIZE 192
 #define MOUNT_POINT CONFIG_MOUNT_POINT
@@ -89,9 +92,12 @@ static esp_err_t prepare_logs(void) {
           &trimmed) != ESP_OK) return ESP_FAIL;
   if (trimmed) counter_add(&s_tail_repairs);
 
-  char marker[80];
-  snprintf(marker, sizeof(marker), "# boot_id=%08lx reset_reason=%d\n",
-           (unsigned long)s_boot_id, (int)esp_reset_reason());
+  // Static to spare the task stack: only logger_task calls this function.
+  static char reset_info[160];
+  static char marker[224];
+  wdt_monitor_describe(reset_info, sizeof(reset_info));
+  snprintf(marker, sizeof(marker), "# boot_id=%08lx reset_reason=%d%s\n",
+           (unsigned long)s_boot_id, (int)esp_reset_reason(), reset_info);
   if (datalogger_append_to_file(CAR_DATA_PATH, marker) != ESP_OK ||
       datalogger_append_to_file(GPS_DATA_PATH, marker) != ESP_OK ||
       datalogger_append_to_file(STATUS_PATH, marker) != ESP_OK) return ESP_FAIL;
@@ -129,7 +135,12 @@ static void logger_task(void *arg) {
   int64_t next_status_us = 0;
   int64_t next_report_us = 0;
   log_record_t record;
+  ESP_ERROR_CHECK(esp_task_wdt_add(NULL));
   while (1) {
+    // A missing or failed SD card is handled below and must not cause a reset:
+    // this only proves that the task is running.
+    esp_task_wdt_reset();
+    wdt_monitor_test_point("sd_logger");
     int64_t now = esp_timer_get_time();
     if (now >= next_report_us) {
       nmea_parser_stats_t gps_stats = {0};
@@ -236,8 +247,10 @@ static void read_car_sensors(int *rpm, float *speed1, float *speed2,
 }
 
 static void car_task(void *arg) {
+  ESP_ERROR_CHECK(esp_task_wdt_add(NULL));
   TickType_t last_wake = xTaskGetTickCount();
   while (1) {
+    wdt_monitor_test_point("car_sampler");
     int rpm;
     float speed1, speed2, pressure1, pressure2;
     char line[MAX_CHAR_SIZE];
@@ -255,6 +268,7 @@ static void car_task(void *arg) {
       log_enqueue(LOG_TARGET_CAR, line);
     else
       counter_add(&s_queue_car_lost);
+    esp_task_wdt_reset(); // Only after a complete sampling cycle.
     vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(CAR_SAMPLE_PERIOD_MS));
   }
 }
@@ -294,11 +308,18 @@ static void gps_event_handler(void *arg, esp_event_base_t base,
 }
 
 void app_main(void) {
+  // Today the SD card is the only output. Review when LoRa and the display exist.
+  esp_err_t wdt_err = wdt_monitor_init("sd_logger");
+  if (wdt_err != ESP_OK)
+    ESP_LOGE(TAG, "Watchdog monitor failed: %s", esp_err_to_name(wdt_err));
+  // Supervise the initialization; removed when app_main() finishes.
+  ESP_ERROR_CHECK(esp_task_wdt_add(NULL));
   s_boot_id = esp_random();
   s_log_queue = xQueueCreate(LOG_QUEUE_LENGTH, sizeof(log_record_t));
   if (!s_log_queue) {
+    // Returning would leave the system idle and healthy to the watchdogs.
     ESP_LOGE(TAG, "Cannot create log queue");
-    return;
+    abort();
   }
   init_speed_sensor();
   if (xTaskCreate(logger_task, "sd_logger", LOGGER_TASK_STACK_SIZE, NULL,
@@ -306,17 +327,19 @@ void app_main(void) {
       xTaskCreate(car_task, "car_sampler", 3072, NULL,
                   CAR_TASK_PRIORITY, NULL) != pdPASS) {
     ESP_LOGE(TAG, "Cannot create acquisition tasks");
-    return;
+    abort();
   }
 
   nmea_parser_config_t config = NMEA_PARSER_CONFIG_DEFAULT();
   while (1) {
+    esp_task_wdt_reset();
     nmea_parser_handle_t handle = nmea_parser_init(&config);
     if (handle) {
       esp_err_t err = nmea_parser_add_handler(handle, gps_event_handler, NULL);
       if (err == ESP_OK) {
         __atomic_store_n(&s_gps_handle, handle, __ATOMIC_RELEASE);
         ESP_LOGI(TAG, "GPS parser ready");
+        ESP_ERROR_CHECK(esp_task_wdt_delete(NULL));
         return;
       }
       ESP_LOGE(TAG, "GPS handler registration failed: %s", esp_err_to_name(err));

@@ -8,4 +8,6 @@ idf_component_register(
         esp_driver_sdspi
         fatfs
         sdmmc
+    PRIV_REQUIRES
+        esp_system
 )

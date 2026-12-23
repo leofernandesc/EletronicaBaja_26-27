@@ -8,4 +8,7 @@ idf_component_register(
         esp_driver_uart
         esp_event
         esp_timer
+    PRIV_REQUIRES
+        esp_system
+        wdt_monitor
 )

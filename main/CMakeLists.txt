@@ -7,5 +7,7 @@ idf_component_register(
         datalogger
         gps
         speed_sensor
+        esp_system
         esp_timer
+        wdt_monitor
 )

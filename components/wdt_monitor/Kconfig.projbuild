@@ -1,0 +1,64 @@
+menu "Watchdog monitor"
+    config WDT_MONITOR_MAX_RESETS
+        int "Consecutive watchdog resets before disabling the TWDT reset (0 = never)"
+        range 0 100
+        default 3
+        help
+            After this many watchdog resets without a stable run in between, the
+            Task Watchdog only reports timeouts until the next power cycle. A
+            permanent fault in one task then no longer interrupts the others.
+            The limit does not apply to the essential task given to
+            wdt_monitor_init() (sd_logger), nor to the Interrupt Watchdog.
+
+    config WDT_MONITOR_STABLE_S
+        int "Uptime that clears the consecutive reset count (seconds)"
+        range 10 3600
+        default 60
+
+    config WDT_MONITOR_FAULT_INJECTION
+        bool "Inject a fault to test the watchdogs (bench only)"
+        default n
+        help
+            Hangs one task on purpose. Never enable it in the vehicle firmware.
+
+    if WDT_MONITOR_FAULT_INJECTION
+        choice WDT_MONITOR_FAULT_TASK
+            prompt "Task that fails"
+            default WDT_MONITOR_FAULT_TASK_LOGGER
+            config WDT_MONITOR_FAULT_TASK_LOGGER
+                bool "sd_logger"
+            config WDT_MONITOR_FAULT_TASK_CAR
+                bool "car_sampler"
+            config WDT_MONITOR_FAULT_TASK_GPS
+                bool "nmea_parser"
+        endchoice
+
+        config WDT_MONITOR_FAULT_TASK_NAME
+            string
+            default "sd_logger" if WDT_MONITOR_FAULT_TASK_LOGGER
+            default "car_sampler" if WDT_MONITOR_FAULT_TASK_CAR
+            default "nmea_parser" if WDT_MONITOR_FAULT_TASK_GPS
+
+        choice WDT_MONITOR_FAULT_MODE
+            prompt "Fault"
+            default WDT_MONITOR_FAULT_BLOCK
+            config WDT_MONITOR_FAULT_BLOCK
+                bool "Task blocks forever (deadlock)"
+            config WDT_MONITOR_FAULT_SPIN
+                bool "Infinite loop without yielding"
+            config WDT_MONITOR_FAULT_INTERRUPTS_OFF
+                bool "Infinite loop with interrupts disabled"
+        endchoice
+
+        config WDT_MONITOR_FAULT_DELAY_S
+            int "Uptime before the fault (seconds)"
+            range 1 3600
+            default 15
+
+        config WDT_MONITOR_FAULT_ONCE
+            bool "Only once (do not repeat after a watchdog reset)"
+            default y
+            help
+                Disable to test the consecutive reset limit.
+    endif
+endmenu
