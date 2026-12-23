@@ -9,5 +9,5 @@ idf_component_register(
         fatfs
         sdmmc
     PRIV_REQUIRES
-        esp_system
+        wdt_monitor
 )

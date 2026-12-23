@@ -139,7 +139,7 @@ static void logger_task(void *arg) {
   while (1) {
     // A missing or failed SD card is handled below and must not cause a reset:
     // this only proves that the task is running.
-    esp_task_wdt_reset();
+    wdt_monitor_feed();
     wdt_monitor_test_point("sd_logger");
     int64_t now = esp_timer_get_time();
     if (now >= next_report_us) {
@@ -268,7 +268,7 @@ static void car_task(void *arg) {
       log_enqueue(LOG_TARGET_CAR, line);
     else
       counter_add(&s_queue_car_lost);
-    esp_task_wdt_reset(); // Only after a complete sampling cycle.
+    wdt_monitor_feed(); // Only after a complete sampling cycle.
     vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(CAR_SAMPLE_PERIOD_MS));
   }
 }
@@ -332,7 +332,7 @@ void app_main(void) {
 
   nmea_parser_config_t config = NMEA_PARSER_CONFIG_DEFAULT();
   while (1) {
-    esp_task_wdt_reset();
+    wdt_monitor_feed();
     nmea_parser_handle_t handle = nmea_parser_init(&config);
     if (handle) {
       esp_err_t err = nmea_parser_add_handler(handle, gps_event_handler, NULL);
@@ -340,6 +340,7 @@ void app_main(void) {
         __atomic_store_n(&s_gps_handle, handle, __ATOMIC_RELEASE);
         ESP_LOGI(TAG, "GPS parser ready");
         ESP_ERROR_CHECK(esp_task_wdt_delete(NULL));
+        wdt_monitor_remove(NULL);
         return;
       }
       ESP_LOGE(TAG, "GPS handler registration failed: %s", esp_err_to_name(err));

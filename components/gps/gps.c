@@ -652,7 +652,7 @@ static void nmea_parser_task_entry(void *arg) {
     esp_event_loop_run(esp_gps->event_loop_hdl, pdMS_TO_TICKS(50));
     // Fed even without GPS data: resetting the ESP32 does not fix the antenna,
     // the cable or the module.
-    esp_task_wdt_reset();
+    wdt_monitor_feed();
   }
   vTaskDelete(NULL);
 }
@@ -760,6 +760,7 @@ esp_err_t nmea_parser_deinit(nmea_parser_handle_t nmea_hdl) {
   esp_gps_t *esp_gps = (esp_gps_t *)nmea_hdl;
   // A deleted task that remains subscribed would trigger the TWDT forever.
   esp_task_wdt_delete(esp_gps->tsk_hdl);
+  wdt_monitor_remove(esp_gps->tsk_hdl);
   vTaskDelete(esp_gps->tsk_hdl);
   esp_event_loop_delete(esp_gps->event_loop_hdl);
   esp_err_t err = uart_driver_delete(esp_gps->uart_port);

@@ -4,6 +4,8 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "esp_err.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "sdkconfig.h"
 
 #ifdef __cplusplus
@@ -12,7 +14,7 @@ extern "C" {
 
 /**
  * Diagnostics for the ESP-IDF watchdogs. Supervision itself uses the native
- * Task Watchdog: each task calls esp_task_wdt_add() and esp_task_wdt_reset().
+ * Task Watchdog: each task calls esp_task_wdt_add() and wdt_monitor_feed().
  * This component keeps the cause of a watchdog reset across that reset and
  * limits consecutive resets.
  */
@@ -29,6 +31,19 @@ esp_err_t wdt_monitor_init(const char *essential_task);
  * one. Returns the snprintf() result.
  */
 int wdt_monitor_describe(char *buffer, size_t size);
+
+/**
+ * Feed the TWDT for the calling task and record when it did so. Use it instead
+ * of esp_task_wdt_reset(): otherwise a task that hangs right after feeding may
+ * be missing from the late tasks. Not for ISRs or timers.
+ */
+void wdt_monitor_feed(void);
+
+/**
+ * Forget a task that is no longer supervised; NULL means the calling task.
+ * Call after esp_task_wdt_delete() and before vTaskDelete().
+ */
+void wdt_monitor_remove(TaskHandle_t task);
 
 #if CONFIG_WDT_MONITOR_FAULT_INJECTION
 /** Hang here if menuconfig selected this task and the delay has elapsed. */

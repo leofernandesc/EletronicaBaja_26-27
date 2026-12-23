@@ -46,7 +46,7 @@ O sinal de entrada deve chegar ao ESP32 já condicionado. Pinagem, alimentação
 | Task Watchdog (10 s) | `sd_logger`, `car_sampler` ou `nmea_parser` travada, inicialização travada, CPU monopolizada (tasks Idle) | reset |
 | RTC Watchdog (9 s) | bootloader travado | reset |
 
-Cada task se inscreve com `esp_task_wdt_add()` e chama `esp_task_wdt_reset()` a cada ciclo. O temporizador só é renovado quando **todas** as inscritas se apresentam. Não alimente o watchdog em ISR, timer ou em nome de outra task. Toda task nova de longa duração deve ser inscrita.
+Cada task se inscreve com `esp_task_wdt_add()` e chama `wdt_monitor_feed()` a cada ciclo. O temporizador só é renovado quando **todas** as inscritas se apresentam. Não alimente o watchdog em ISR, timer ou em nome de outra task. Toda task nova de longa duração deve ser inscrita e usar `wdt_monitor_feed()`, nunca `esp_task_wdt_reset()` direto: sem o registro do último ciclo, uma task que trava logo depois de se apresentar pode não aparecer em `late`. Ao encerrar uma task, chame `esp_task_wdt_delete()`, `wdt_monitor_remove()` e só então `vTaskDelete()`.
 
 Cartão ausente e GPS sem sinal **não** causam reset: reiniciar o ESP32 não corrige esses casos. Os 10 s vêm do driver do SD, que pode esperar até 5 s por escrita em espera ativa; não reduza esse valor sem medir.
 
@@ -56,7 +56,7 @@ Depois de um reset por watchdog, as linhas `#` dos CSVs informam a causa:
 # boot_id=5df21bad reset_reason=6 reset=TASK_WDT consecutive=1 late=sd_logger running=IDLE0/IDLE1
 ```
 
-`late` são as tasks que não responderam. `running` é o que estava em cada CPU no instante do timeout. Após 3 resets seguidos sem 60 s estáveis, o Task Watchdog passa a só avisar até o próximo desligamento, para que uma falha permanente no GPS, por exemplo, não interrompa os demais dados. Esse limite não vale para o `sd_logger`.
+`late` são as tasks que não responderam: as apontadas pelo Task Watchdog e as que estão há mais de 7,5 s (3/4 do timeout) sem se apresentar. `running` é o que estava em cada CPU no instante do timeout. Após 3 resets seguidos sem 60 s estáveis, o Task Watchdog passa a só avisar até o próximo desligamento, para que uma falha permanente no GPS, por exemplo, não interrompa os demais dados. Esse limite não vale para o `sd_logger`.
 
 Para testar em bancada: `idf.py menuconfig` → **Watchdog monitor** → **Inject a fault**. Nunca grave essa configuração no carro. Com JTAG/OpenOCD em uso, os watchdogs podem ser desativados pelo depurador.
 

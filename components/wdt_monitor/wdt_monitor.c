@@ -15,7 +15,10 @@
 #endif
 
 #define RECORD_MAGIC 0x42414A41 // "BAJA"
-#define TASK_LIST_LENGTH 48
+#define TASK_LIST_LENGTH 64 // Fits all subscribed tasks, "main" and both Idles.
+#define MAX_FED_TASKS 8     // Tasks beyond this rely on the TWDT list only.
+// Above the 5 s that one SD write may take, below the TWDT timeout.
+#define LATE_AFTER_US (CONFIG_ESP_TASK_WDT_TIMEOUT_S * 1000000LL * 3 / 4)
 
 static const char *TAG = "wdt_monitor";
 
@@ -33,6 +36,15 @@ static RTC_NOINIT_ATTR wdt_record_t s_record;
 static wdt_record_t s_previous;
 static esp_reset_reason_t s_reason;
 static bool s_watchdog_reset;
+
+// Last feed of each task. The TWDT alone is not enough: a task that feeds it and
+// then hangs counts as on time until every other task has also reported.
+static struct {
+  TaskHandle_t task; // NULL if the entry is free.
+  int64_t fed_at_us;
+} s_fed_tasks[MAX_FED_TASKS];
+// Lock order: this one, then the TWDT's own (inside esp_task_wdt_reset()).
+static portMUX_TYPE s_fed_lock = portMUX_INITIALIZER_UNLOCKED;
 
 static const char *reset_name(esp_reset_reason_t reason) {
   switch (reason) {
@@ -53,6 +65,47 @@ static void append_name(char *list, const char *name) {
   strlcpy(list + used, name, TASK_LIST_LENGTH - used);
 }
 
+static bool has_name(const char *list, const char *name) {
+  size_t length = strlen(name);
+  while (*list) {
+    size_t item = strcspn(list, "/");
+    if (item == length && memcmp(list, name, length) == 0) return true;
+    list += item;
+    if (*list) list++;
+  }
+  return false;
+}
+
+void wdt_monitor_feed(void) {
+  TaskHandle_t task = xTaskGetCurrentTaskHandle();
+  portENTER_CRITICAL(&s_fed_lock);
+  // Both steps under the lock, and only for subscribed tasks: a task being
+  // removed by another one cannot register itself again.
+  if (esp_task_wdt_reset() == ESP_OK) {
+    int slot = -1;
+    for (int i = 0; i < MAX_FED_TASKS; i++) {
+      if (s_fed_tasks[i].task == task) {
+        slot = i;
+        break;
+      }
+      if (slot < 0 && !s_fed_tasks[i].task) slot = i;
+    }
+    if (slot >= 0) {
+      s_fed_tasks[slot].task = task;
+      s_fed_tasks[slot].fed_at_us = esp_timer_get_time();
+    }
+  }
+  portEXIT_CRITICAL(&s_fed_lock);
+}
+
+void wdt_monitor_remove(TaskHandle_t task) {
+  if (!task) task = xTaskGetCurrentTaskHandle();
+  portENTER_CRITICAL(&s_fed_lock);
+  for (int i = 0; i < MAX_FED_TASKS; i++)
+    if (s_fed_tasks[i].task == task) s_fed_tasks[i].task = NULL;
+  portEXIT_CRITICAL(&s_fed_lock);
+}
+
 // The TWDT passes the caption, then "\n - ", task name and CPU for each task.
 static void capture_late_task(void *opaque, const char *message) {
   bool *name_is_next = opaque;
@@ -67,6 +120,16 @@ void esp_task_wdt_isr_user_handler(void) {
   s_record.late_tasks[0] = '\0';
   s_record.running_tasks[0] = '\0';
   esp_task_wdt_print_triggered_tasks(capture_late_task, &name_is_next, NULL);
+  portENTER_CRITICAL_ISR(&s_fed_lock);
+  int64_t now = esp_timer_get_time();
+  for (int i = 0; i < MAX_FED_TASKS; i++) {
+    if (!s_fed_tasks[i].task || now - s_fed_tasks[i].fed_at_us <= LATE_AFTER_US)
+      continue;
+    const char *name = pcTaskGetName(s_fed_tasks[i].task);
+    if (!has_name(s_record.late_tasks, name))
+      append_name(s_record.late_tasks, name);
+  }
+  portEXIT_CRITICAL_ISR(&s_fed_lock);
   for (int core = 0; core < CONFIG_FREERTOS_NUMBER_OF_CORES; core++)
     append_name(s_record.running_tasks,
                 pcTaskGetName(xTaskGetCurrentTaskHandleForCore(core)));
