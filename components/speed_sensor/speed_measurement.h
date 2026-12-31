@@ -17,3 +17,6 @@ bool speed_measurement_pulse(speed_measurement_t *state, int64_t now_us,
 bool speed_measurement_read(const speed_measurement_t *state, int64_t now_us,
                             int64_t stop_timeout_us,
                             float distance_per_pulse_m, float *speed_mps);
+bool speed_measurement_read_rpm(const speed_measurement_t *state, int64_t now_us,
+                                int64_t stop_timeout_us,
+                                uint32_t pulses_per_revolution, double *rpm);

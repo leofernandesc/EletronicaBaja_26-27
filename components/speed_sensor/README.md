@@ -12,6 +12,7 @@ sensor; no vehicle-specific pulse count or electrical pinout is assumed.
 speed_sensor_config_t first_config = SPEED_SENSOR_CONFIG_DEFAULT();
 first_config.gpio = GPIO_NUM_27;
 first_config.distance_per_pulse_m = 0.0f; // Set after calibration.
+first_config.pulses_per_revolution = 8; // Eight selected edges per shaft revolution.
 speed_sensor_handle_t first = NULL;
 esp_err_t err = speed_sensor_init(&first_config, &first);
 
@@ -25,6 +26,10 @@ speed_sensor_reading_t reading;
 if (err == ESP_OK && speed_sensor_read(first, &reading) == ESP_OK) {
     // Raw pulse_count, last_pulse_us and period_us are available even without
     // calibration. Use speed_mps only when reading.available is true.
+    if (reading.rpm_available) {
+        double rpm = reading.rpm;
+        (void)rpm;
+    }
     if (reading.available) {
         float speed_mps = reading.speed_mps;
         // Pass speed_mps to the application's logger or consumer.
@@ -72,6 +77,8 @@ Then `distance_per_pulse_m = C / (P * R)` and
 `speed_mps = distance_per_pulse_m * 1,000,000 / period_us`.
 Alternatively, calibrate by counting pulses over a measured travel distance:
 `distance_per_pulse_m = measured_distance_m / pulse_count`.
+Rotational speed uses `rpm = (1000000.0 / period_us) * 60.0 / pulses_per_revolution`. RPM availability is independent of linear calibration. A zero pulse-per-revolution configuration disables RPM. The reader calculates both quantities using the same protected state and time snapshot. RPM is unavailable until a valid period is captured, becomes available zero on timeout, and requires two new edges after a stop.
+
 Use one edge per pulse. Switching from rising to falling edge does not double
 the pulse count. A single pulse input supplies speed magnitude, not direction.
 
@@ -100,7 +107,7 @@ timeout, so `available` and `speed_mps` determine the current speed result.
 `last_pulse_us` is a monotonic microsecond timestamp, meaningful only after
 `pulse_count > 0`.
 
-The one-second timeout is provisional. Steady motion needs pulse spacing shorter
+The generic default is one second; the first instance in main uses 500 ms to match T10. Steady motion needs pulse spacing shorter
 than the timeout, giving a lower measurable speed approximately
 `distance_per_pulse_m / timeout_seconds`. Increase the timeout if the final
 mounting produces sparse pulses at slow speeds. This also increases stop latency.
@@ -121,8 +128,7 @@ configured GPS and SD pins.
 
 `speed1` in `car_data_v2.csv` now records speed in m/s. `speed2` is empty until a
 second instance is integrated. Initialization failures and unavailable readings
-produce empty fields, while an available stopped reading is `0.00`. RPM and
-pressure placeholders continue to be logged. The CSV column layout is unchanged;
+produce empty fields, while an available stopped reading is `0.00`. The `rpm` field uses the same snapshot, configured with eight rising-edge events per shaft revolution by default. It records two decimal places, is empty when unavailable, and records zero on timeout. Pressure placeholders continue to be logged. The CSV column layout is unchanged;
 historical rows from earlier firmware may contain the old mock speed values.
 
 ## Electrical interface

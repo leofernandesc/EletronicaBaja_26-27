@@ -86,7 +86,38 @@ static void test_slow_pulses_and_long_uptime(void) {
   assert(state.pulse_count == UINT64_C(4294967296));
 }
 
+static void test_rpm_from_eight_edges_per_revolution(void) {
+  const int64_t timeout = 500000;
+  speed_measurement_t state = {.started_us = 100};
+  double rpm;
+  float speed;
+  assert(!speed_measurement_read_rpm(&state, 100, timeout, 8, &rpm));
+  assert(speed_measurement_read_rpm(&state, 500100, timeout, 8, &rpm));
+  assert(rpm == 0.0);
+  assert(speed_measurement_pulse(&state, 600000, timeout, 0));
+  assert(!speed_measurement_read_rpm(&state, 600000, timeout, 8, &rpm));
+  assert(speed_measurement_pulse(&state, 675000, timeout, 0));
+  assert(speed_measurement_read_rpm(&state, 675000, timeout, 8, &rpm));
+  assert(fabs(rpm - 100.0) < 1e-9);
+  assert(!speed_measurement_read(&state, 675000, timeout, 0.0f, &speed));
+  assert(speed_measurement_read_rpm(&state, 675000, timeout, 1, &rpm));
+  assert(fabs(rpm - 800.0) < 1e-9);
+  assert(!speed_measurement_read_rpm(&state, 675000, timeout, 0, &rpm));
+  assert(!speed_measurement_read_rpm(&state, 674999, timeout, 8, &rpm));
+  assert(speed_measurement_read_rpm(&state, 1174999, timeout, 8, &rpm));
+  assert(fabs(rpm - 100.0) < 1e-9);
+  assert(speed_measurement_read_rpm(&state, 1175000, timeout, 8, &rpm));
+  assert(rpm == 0.0 && state.period_us == 75000);
+  assert(speed_measurement_pulse(&state, 1300000, timeout, 0));
+  assert(state.period_us == 0 && state.pulse_count == 3);
+  assert(!speed_measurement_read_rpm(&state, 1300000, timeout, 8, &rpm));
+  assert(speed_measurement_pulse(&state, 1307500, timeout, 0));
+  assert(speed_measurement_read_rpm(&state, 1307500, timeout, 8, &rpm));
+  assert(fabs(rpm - 1000.0) < 1e-9 && state.pulse_count == 4);
+}
+
 int main(void) {
+  test_rpm_from_eight_edges_per_revolution();
   test_startup_and_stop();
   test_uncalibrated_and_independent_instances();
   test_pulse_rejection();

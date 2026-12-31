@@ -16,10 +16,18 @@ menu "Speed sensor (first instance in main)"
             shaft revolutions per wheel revolution), expressed in micrometres.
             Zero keeps vehicle speed unavailable while pulses are captured.
 
+    config SPEED_SENSOR_PULSES_PER_REVOLUTION
+        int "Selected-edge pulses per shaft revolution (0 = RPM disabled)"
+        range 0 1000000
+        default 8
+        help
+            Use 8 for the bench wheel with eight gaps and one rising edge
+            per gap. Adjust to the measured pulse count for the final shaft.
+
     config SPEED_SENSOR_STOP_TIMEOUT_MS
         int "No-pulse timeout before reporting zero (milliseconds)"
         range 1 2147483647
-        default 1000
+        default 500
 
     config SPEED_SENSOR_MIN_PULSE_INTERVAL_US
         int "Reject intervals shorter than this (microseconds; 0 = disabled)"
